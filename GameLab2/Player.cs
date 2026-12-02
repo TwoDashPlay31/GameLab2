@@ -16,7 +16,15 @@ namespace GameLab2
         // Перезарядка между атаками. Время считает отдельный класс CCountdownTimer,
         // игрок только хранит ссылку на него и спрашивает "готов ли удар".
         private const double baseCooldown = 1.0; // секунды
+        private const double minCooldown = 0.1;
         private CCountdownTimer cooldownTimer;
+
+        // Улучшение перезарядки за золото: каждый уровень даёт -10% к времени перезарядки
+        private int cooldownLvl;
+        private BigNumber cooldownUpgradeCost;
+
+        // Активные эффекты от бонусных сфер (могут действовать одновременно)
+        private List<CActiveEffect> effects = new List<CActiveEffect>();
 
         public int Lvl { get => lvl; private set => lvl = value; }
         public BigNumber Gold { get => gold; private set => gold = value; }
@@ -28,6 +36,11 @@ namespace GameLab2
         public double CooldownTimeLeft => cooldownTimer.getTimeLeft();
         public double CooldownProgress => cooldownTimer.getProgress();
         public bool CanAttack => cooldownTimer.isReady();
+        public int CooldownLvl => cooldownLvl;
+        public BigNumber CooldownUpgradeCost => cooldownUpgradeCost;
+        public double CurrentCooldown => GetCurrentCooldown();
+        public BigNumber CurrentDamage => DealDamage();
+        public IReadOnlyList<CActiveEffect> Effects => effects;
 
         public Player()
         {
@@ -38,6 +51,7 @@ namespace GameLab2
             damageModifier = 1.5;
             upgradeModifier = 1.2;
 
+            cooldownLvl = 1;
             cooldownTimer = new CCountdownTimer(baseCooldown);
 
             RecalculateStats();
@@ -46,7 +60,48 @@ namespace GameLab2
         // Вызывается каждый тик игрового таймера
         public void Update(double delta)
         {
+            // эффекты могут менять время перезарядки, поэтому пересчитываем его каждый тик
+            cooldownTimer.setTargetTime(GetCurrentCooldown());
             cooldownTimer.update(delta);
+
+            for (int i = effects.Count - 1; i >= 0; i--)
+            {
+                effects[i].update(delta);
+                if (effects[i].isOver())
+                    effects.RemoveAt(i);
+            }
+        }
+
+        public void AddEffect(CActiveEffect effect)
+        {
+            effects.Add(effect);
+        }
+
+        // Время перезарядки = база * 0.9^(уровень-1) * множители всех активных эффектов
+        private double GetCurrentCooldown()
+        {
+            double cooldown = GetCurrentCooldownWithoutEffects();
+            foreach (CActiveEffect effect in effects)
+                cooldown *= effect.CooldownMultiplier;
+            return Math.Max(minCooldown, cooldown);
+        }
+
+        public bool TryUpgradeCooldown()
+        {
+            if (GetCurrentCooldownWithoutEffects() <= minCooldown) return false;
+
+            if (TrySpendGold(cooldownUpgradeCost))
+            {
+                cooldownLvl++;
+                RecalculateStats();
+                return true;
+            }
+            return false;
+        }
+
+        private double GetCurrentCooldownWithoutEffects()
+        {
+            return baseCooldown * Math.Pow(0.9, cooldownLvl - 1);
         }
 
         // Попытка ударить: если перезарядка не закончилась — удара нет
@@ -77,15 +132,32 @@ namespace GameLab2
             return false;
         }
 
+        // Урон с учётом активных эффектов (например, сфера "Урон x2")
         public BigNumber DealDamage()
         {
-            return CalculateTotalDamage();
+            BigNumber total = CalculateTotalDamage();
+            foreach (CActiveEffect effect in effects)
+            {
+                if (effect.DamageMultiplier != 1.0)
+                    total = total * effect.DamageMultiplier;
+            }
+            return total;
         }
 
         private void RecalculateStats()
         {
             damage = CalculateTotalDamage();
             upgradeCost = CalculateNextUpgradeCost();
+            cooldownUpgradeCost = CalculateCooldownUpgradeCost();
+        }
+
+        // Стоимость улучшения перезарядки: 20, 30, 45, ... (каждый раз x1.5)
+        private BigNumber CalculateCooldownUpgradeCost()
+        {
+            BigNumber cost = new BigNumber("20");
+            for (int i = 1; i < cooldownLvl; i++)
+                cost = cost * 1.5;
+            return cost;
         }
 
         private BigNumber CalculateNextUpgradeCost()
