@@ -8,7 +8,7 @@ namespace GameLab2
     // Общий абстрактный родитель всех бонусных сфер (перенесён из GameLab3).
     // Хранит то, что есть у любой сферы: позицию, размер, время жизни и спрайт.
     // Что именно делает сфера при клике — решает наследник (abstract onClick).
-    public abstract class CCollectable
+    internal abstract class CCollectable
     {
         private Point position;
         protected Size size;
