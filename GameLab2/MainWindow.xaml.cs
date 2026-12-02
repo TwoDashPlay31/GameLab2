@@ -1,6 +1,8 @@
 ﻿using System.Windows;
+using System.Windows.Input;
 using System.IO;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace GameLab2
 {
@@ -11,18 +13,52 @@ namespace GameLab2
         private EnemyList _enemyStorage;
         private int _defeatedCount = 0;
 
+        // Бонусные сферы и игровой таймер (перенесено из GameLab3)
+        private CBonusController _bonusController;
+        private DispatcherTimer _timer;
+        private const double TickSeconds = 0.05;
+
         string jsonPath = Path.Combine(AppContext.BaseDirectory, "icons", "enemies.json");
 
         public MainWindow()
         {
-            InitializeComponent(); 
+            InitializeComponent();
 
             _player = new Player();
             _enemyStorage = new EnemyList();
+            _bonusController = new CBonusController(new Size(0, 0));
 
             _enemyStorage.LoadFromJson(jsonPath);
 
             SpawnNewEnemy();
+
+            _timer = new DispatcherTimer();
+            _timer.Interval = TimeSpan.FromSeconds(TickSeconds);
+            _timer.Tick += Timer_Tick;
+            _timer.Start();
+
+            AddLog("Игра началась!");
+        }
+
+        // Каждый тик: перезарядка, эффекты, появление/исчезновение сфер
+        private void Timer_Tick(object? sender, EventArgs e)
+        {
+            _player.Update(TickSeconds);
+            _bonusController.update(TickSeconds, BonusCanvas, GoldForSphere());
+            UpdateCooldownUI();
+            UpdateEffectsUI();
+            PlayerDamage.Text = _player.CurrentDamage.ToString(); // урон меняется, когда эффект заканчивается
+        }
+
+        // Сколько золота даёт жёлтая сфера — половина награды за текущего врага
+        private BigNumber GoldForSphere()
+        {
+            return _currentEnemy.GoldReward / 2.0;
+        }
+
+        private void BonusCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            _bonusController.setSceneSize(e.NewSize);
         }
 
         private void SpawnNewEnemy()
@@ -31,8 +67,27 @@ namespace GameLab2
             UpdateUI();
         }
 
-        private void DealDamage(object sender, RoutedEventArgs e)
+        // Клик по зоне: сначала проверяем сферы, если мимо — атакуем врага
+        private void Zone_MouseDown(object sender, MouseButtonEventArgs e)
         {
+            Point mousePosition = e.GetPosition(BonusCanvas);
+
+            CCollectable? sphere = _bonusController.mouseClick(mousePosition, BonusCanvas, _player);
+            if (sphere != null)
+            {
+                AddLog($"Сфера: {sphere.Title}");
+                UpdateUI();
+                return;
+            }
+
+            DealDamage();
+        }
+
+        private void DealDamage()
+        {
+            // между атаками есть перезарядка
+            if (!_player.TryAttack())
+                return;
 
             BigNumber damage = _player.DealDamage();
 
@@ -41,8 +96,9 @@ namespace GameLab2
             if (isDead)
             {
                 _player.AddGold(reward);
-                _defeatedCount++; 
-                SpawnNewEnemy();  
+                AddLog($"{_currentEnemy.Name} побеждён, +{reward} золота");
+                _defeatedCount++;
+                SpawnNewEnemy();
             }
 
             UpdateUI();
@@ -50,24 +106,56 @@ namespace GameLab2
 
         private void UpgradeClick(object sender, RoutedEventArgs e)
         {
-            _player.TryUpgrade();
+            if (_player.TryUpgrade())
+                AddLog($"Урон улучшен, уровень {_player.Lvl}");
             UpdateUI();
+        }
+
+        private void UpgradeCooldownClick(object sender, RoutedEventArgs e)
+        {
+            if (_player.TryUpgradeCooldown())
+                AddLog($"Перезарядка улучшена: {_player.CurrentCooldown:F2} с");
+            UpdateUI();
+        }
+
+        private void UpdateCooldownUI()
+        {
+            CooldownBar.Value = _player.CooldownProgress;
+            TxtCooldown.Text = _player.CanAttack ? "готово" : $"{_player.CooldownTimeLeft:F1} с";
+        }
+
+        private void UpdateEffectsUI()
+        {
+            EffectsList.Items.Clear();
+            foreach (CActiveEffect effect in _player.Effects)
+                EffectsList.Items.Add($"{effect.Name} — осталось {effect.getTimeLeft():F1} с");
+        }
+
+        private void AddLog(string message)
+        {
+            LogList.Items.Insert(0, message);
         }
 
         private void UpdateUI()
         {
             if (_player == null || _currentEnemy == null) return;
 
-            PlayerDamage.Text = _player.Damage.ToString();
+            PlayerDamage.Text = _player.CurrentDamage.ToString();
             PlayerGold.Text = _player.Gold.ToString();
             PlayerLevel.Text = _player.Lvl.ToString();
 
             EnemyHitPoint.Text = _currentEnemy.CurrentHitPoints.ToString();
             EnemyName.Text = _currentEnemy.Name;
             GoldFromenemy.Text = _currentEnemy.GoldReward.ToString();
-            UpgradeCost.Text = _player.UpgradeCost.ToString();
+            UpgradeCost.Text = $"цена: {_player.UpgradeCost}";
+            TxtCooldownLevel.Text = $"Перезарядка ({_player.CurrentCooldown:F2} с)";
+            CooldownUpgradeCost.Text = $"цена: {_player.CooldownUpgradeCost}";
 
+            ShowEnemyImage();
+        }
 
+        private void ShowEnemyImage()
+        {
             if (!string.IsNullOrEmpty(_currentEnemy.Icon))
             {
                 try
